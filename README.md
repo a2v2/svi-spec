@@ -2,7 +2,7 @@
 
 - **Status:** Draft
 - **Date:** 2026-12-14
-- **Updated:** 2026-12-14. The name is Semantic Visual Index. Still images are in scope. The URN `urn:svi:index:v1` is unchanged.
+- **Updated:** 2026-12-14. The name is Semantic Visual Index. Still images are in scope. The URN `urn:svi:index:v1` is unchanged. The index header adds `id`, `summary`, and `region`.
 - **Author:** Andres
 - **Scope:** Still images (PNG, JPEG, HEIC) and media containers (MP4, MOV, WebM), for multimodal AI consumption
 
@@ -62,8 +62,8 @@ The still-image file SHOULD be a PNG when the file also carries a voice clip. JP
 
 1. **PNG (recommended):**
    - Store the JSON in an `iTXt` chunk. The keyword is exactly `urn:svi:index:v1`.
-   - The text is UTF-8 JSON. The language tag may be empty. The translated keyword is empty.
-   - The compression flag may be `0` (none) or `1` (zlib). The compression method is `0`.
+   - The text is uncompressed UTF-8 JSON. The compression flag MUST be `0`. A byte search can find the header.
+   - The language tag may be empty. The translated keyword is empty.
    - Write the chunk before `IEND`, with a valid CRC.
    - A voice clip MAY occupy one private chunk named `svIa`. See section 4.3.
 2. **JPEG:**
@@ -112,12 +112,29 @@ Preview and Quick Look display the PNG and ignore `svIa`. That behavior is requi
 
 `svi_version` stays `"1.0"`. The image fields are optional additions. A reader that only knows the video form ignores unknown fields. A missing `media` means `"video"`.
 
+### 5.0 Index header
+
+A CLI indexes the header. It opens the detail only when the header is not enough to locate the instruction.
+
+The header holds `id`, `media`, `summary`, `coverage`, and these fields on each mark: `id`, `order`, `type`, `color`, `instruction`, `region`. Each speech segment contributes `order` and `transcript`.
+
+The detail holds `points`, `width`, the Opus bytes in `svIa`, and the video timeline arrays.
+
+1. `id` identifies the capture. It is unique among captures from that recorder.
+2. `summary` is one sentence for the whole capture. An image document MUST include it. A video document SHOULD include it.
+3. An image annotation MUST include `region`. For a stroke or a highlighter, `region` is the bounding box of `points`.
+4. The JSON is uncompressed UTF-8 in every transport. A byte search can find `urn:svi:index:v1`, `id`, `summary`, and each `instruction`.
+5. Writers put header keys before detail keys in each object. Readers accept any key order.
+6. A reader uses `points` or `svIa` only when `summary`, `instruction`, `region`, and `transcript` do not locate the instruction.
+
 ### 5.1 Video document
 
 ```json
 {
   "svi_version": "1.0",
+  "id": "cap_01",
   "media": "video",
+  "summary": "Save does not close the modal.",
   "coverage": "complete",
   "video": {
     "duration_ms": 18500,
@@ -205,7 +222,9 @@ On a video, `timestamp_ms` is the clock. `order` may appear on an annotation. Ti
 ```json
 {
   "svi_version": "1.0",
+  "id": "cap_02",
   "media": "image",
+  "summary": "Remove the duplicate toolbar button.",
   "coverage": "complete",
   "image": {
     "width": 1920,
@@ -226,20 +245,22 @@ On a video, `timestamp_ms` is the clock. `order` may appear on an annotation. Ti
       "order": 1,
       "type": "stroke",
       "color": "#FFCC00",
+      "instruction": "Remove this control",
+      "region": { "x": 0.12, "y": 0.40, "w": 0.10, "h": 0.04 },
       "width": 0.004,
       "points": [[0.12, 0.40], [0.18, 0.44], [0.22, 0.41]],
-      "author": "user",
-      "instruction": "Remove this control"
+      "author": "user"
     },
     {
       "id": "ann_02",
       "order": 2,
       "type": "stroke",
       "color": "#FF3B30",
+      "instruction": "Keep this label",
+      "region": { "x": 0.70, "y": 0.20, "w": 0.04, "h": 0.08 },
       "width": 0.006,
       "points": [[0.70, 0.20], [0.74, 0.28]],
-      "author": "user",
-      "instruction": "Keep this label"
+      "author": "user"
     }
   ],
   "audio_segments": [
@@ -265,7 +286,9 @@ The pixels MAY include the rendered ink. A model that ignores metadata still see
 | Field | Type | Description |
 |---|---|---|
 | `svi_version` | string | Schema version (`"1.0"`). |
+| `id` | string | Capture id. Unique among captures from that recorder. Required on documents written to this header. |
 | `media` | string | `"image"` or `"video"`. If omitted, the document is a video. An image document MUST set `"image"`. |
+| `summary` | string | One sentence for the whole capture. Required when `media` is `"image"`. Recommended for video. |
 | `coverage` | string | `"complete"` or `"partial"`. Tells the agent whether fallback sampling is needed. |
 | `video` | object | Video size, duration, and coordinate space. Required when `media` is `"video"`. |
 | `image` | object | Still-image size and coordinate space. Required when `media` is `"image"`. Same geometry fields as `video`, without `duration_ms`. |
@@ -288,19 +311,19 @@ Shared fields:
 | `id` | string | Stable id inside the document. |
 | `type` | string | `stroke`, `highlighter`, `arrow`, `bounding_box`, `highlight`, or `note`. |
 | `author` | string | `"user"` for a mark made by the person. |
-| `instruction` | string | Optional words attached to this mark. |
+| `instruction` | string | Words attached to this mark. Part of the header. |
 | `order` | number | Draw order, starting at 1. Required when `media` is `"image"`. Unique inside `annotations`. |
 | `start_ms` / `end_ms` | number | Visible time range on a video. Omit them on a still image. |
 | `color` | string | `#RRGGBB` or `#RRGGBBAA`. Used by `stroke` and `highlighter`. |
-| `width` | number | Stroke width as a fraction of the image or frame height. |
-| `points` | array | Polyline of `[x, y]` pairs in `coordinate_space`. |
-| `region` | object | `{ "x", "y", "w", "h" }` in `coordinate_space`. |
+| `region` | object | Header. `{ "x", "y", "w", "h" }` in `coordinate_space`. Required on image annotations. For a stroke, the bounding box of `points`. |
+| `width` | number | Detail. Stroke width as a fraction of the image or frame height. |
+| `points` | array | Detail. Polyline of `[x, y]` pairs in `coordinate_space`. |
 
 Geometry by type:
 
 | Type | Geometry |
 |---|---|
-| `stroke` | `points` with two or more positions, plus `color` and `width`. |
+| `stroke` | Header `region`, plus detail `points` with two or more positions, `color`, and `width`. |
 | `highlighter` | Same geometry as `stroke`. The mark is translucent. Use the alpha byte in `color` when the opacity is known. |
 | `arrow` | Two `points` (tail, then head), or a `region`. |
 | `bounding_box`, `highlight` | `region`. |
@@ -314,7 +337,7 @@ On a video, a `stroke` MAY also use `start_ms` and `end_ms` for the time it is v
 |---|---|---|
 | `type` | string | `speech`, `system_sound`, or `silence`. |
 | `role` | string | `user_instruction` or `app_audio`. |
-| `transcript` | string | Spoken words. RECOMMENDED for every `speech` segment. REQUIRED when `chunk` is set. |
+| `transcript` | string | Header. Spoken words. RECOMMENDED for every `speech` segment. REQUIRED when `chunk` is set. |
 | `start_ms` / `end_ms` | number | On a video, offsets on the video timeline. On an image clip, offsets into `svIa`. Omit both to mean the whole clip. |
 | `order` | number | Sequence of voice notes on an image, starting at 1. |
 | `duration_ms` | number | Length of the clip in milliseconds. |
@@ -329,19 +352,19 @@ An image stores the words in `transcript`. The image MAY also store one Ogg Opus
 
 ### 6.1 Video
 
-1. **Read the index.** Extract `urn:svi:index:v1`, or read `.svi.json`.
+1. **Read the header.** Extract `urn:svi:index:v1`, or read `.svi.json`. Index `id`, `summary`, each `instruction`, and each `transcript`.
 2. **Select evidence.**
-   - For a summary, select `keyframes` with `importance` `"high"`.
+   - For an overview, select `keyframes` with `importance` `"high"`.
    - For a bug report or an instruction, select the keyframe before and after each `inputs` or `annotations` event, plus the overlapping `audio_segments`.
 3. **Decode a small slice.** Request only those frames and audio ranges. If `coverage` is `"partial"`, add sparse fallback sampling.
 4. **Cite time.** Use `timestamp_ms` in the answer.
 
 ### 6.2 Still image
 
-1. **Read the index.** Extract `urn:svi:index:v1` from the image, or read `.svi.json`.
+1. **Read the header.** Extract `urn:svi:index:v1` from the image, or read `.svi.json`. Index `id`, `summary`, each `instruction`, each `region`, and each `transcript`.
 2. **Confirm the kind.** `media` MUST be `"image"`. Do not build a video timeline.
-3. **Read the marks in `order`.** Each annotation is a user instruction. `points`, `color`, and `width` describe the mark. The same mark may also be visible in the pixels.
-4. **Read the voice.** Use `transcript` as the spoken instruction. Decode `svIa` only when the transcript is missing, or when the caller asks for the voice.
+3. **Read the marks in `order`.** Each annotation is a user instruction. `region` locates it. The same mark may also be visible in the pixels.
+4. **Open the detail on demand.** Read `points` only when `instruction` and `region` do not locate the mark. Use `transcript` as the spoken instruction. Decode `svIa` only when the transcript is missing, or when the caller asks for the voice.
 5. **Keep the layers apart.** The underlying picture is the captured UI. The annotations and the transcript are the person's instructions.
 6. **Cite the mark.** Use `id` and `order` in the answer.
 
@@ -364,7 +387,7 @@ SVI applies to any device or operating system that can capture a still image or 
 
 A video recorder that claims SVI conformance MUST:
 
-1. **Use one clock.** Align `timestamp_ms` in `keyframes`, `inputs`, `annotations`, and `audio_segments` to the video presentation timestamp (PTS).
+1. **Use one clock.** Align `timestamp_ms` in `keyframes`, `inputs`, `annotations`, and `audio_segments` to the video presentation timestamp (PTS). Set `id`. Set `summary` when the recording carries one user instruction.
 2. **Declare coordinates.** Write `x`, `y`, and `region` in normalized `[0.0, 1.0]` space, or declare `pixels` and `scale_factor`. Origin is the top-left.
 3. **Emit semantic keyframes.** Add a `keyframe` on a meaningful visual change or on a user mark. A short GOP (1–2 s) is RECOMMENDED.
 4. **Separate input from annotation.** Raw pointer, touch, and key events go in `inputs`. Drawn guidance goes in `annotations`.
@@ -376,15 +399,15 @@ A video recorder that claims SVI conformance MUST:
 
 A still-image tool that claims SVI conformance MUST:
 
-1. **Set the kind.** Set `media` to `"image"`.
+1. **Set the kind.** Set `media` to `"image"`. Set `id` and `summary`.
 2. **Describe the picture.** Set `image.width`, `image.height`, and `image.coordinate_space`. Set `image.scale_factor` when the display scale is known.
 3. **Use normalized coordinates.** This is RECOMMENDED. Origin is the top-left. `x` grows right. `y` grows down.
-4. **List every mark.** Store each user mark in `annotations` with `id`, `order`, `type`, and the geometry from section 5.4.
+4. **List every mark.** Store each user mark in `annotations` with `id`, `order`, `type`, `instruction`, `region`, and the geometry from section 5.4.
 5. **Keep draw order.** `order` starts at 1. Values are unique. The array follows that order.
 6. **Declare coverage.** Set `coverage` to `"complete"` only when every mark is listed and every spoken instruction is in `transcript`. Otherwise set `"partial"`.
 7. **Store the words.** Put spoken instructions in `audio_segments[].transcript`.
 8. **Store the voice only as specified.** When the file includes the clip, use one `svIa` Ogg Opus chunk and set `codec` and `chunk`. The transcript stays required.
-9. **Use a valid transport.** Package the JSON in a PNG `iTXt` chunk, JPEG XMP or EXIF, a HEIC Meta item, or a `.svi.json` sidecar. The identifier is `urn:svi:index:v1`.
+9. **Use a valid transport.** Package the JSON as uncompressed UTF-8 in a PNG `iTXt` chunk, JPEG XMP or EXIF, a HEIC Meta item, or a `.svi.json` sidecar. The identifier is `urn:svi:index:v1`. The PNG compression flag is `0`.
 10. **Leave the picture intact.** The visible ink MAY remain in the pixels. The index still lists the strokes.
 
 A tool that records video and still images meets section 8.2 and section 8.3 for each product.
@@ -404,4 +427,5 @@ SVI is an open format. A tool with its own telemetry (network logs, console erro
 - A document without `media` is a video document.
 - Video fields from the first draft remain valid.
 - Image fields, `order`, stroke geometry, and `svIa` are additions. An older video reader ignores them.
+- `id`, `summary`, and image `region` are header additions. A document without them stays valid. A reader then indexes `instruction` and `transcript`.
 - This document renames the format in prose from Semantic Video Index to Semantic Visual Index. The acronym SVI is unchanged.
