@@ -1,50 +1,123 @@
-# RFC-0001: Semantic Video Index for Minimal AI Extraction (SVI)
+# RFC-0001: Semantic Visual Index for Minimal AI Extraction (SVI)
 
 - **Status:** Draft
 - **Date:** 2026-12-14
+- **Updated:** 2026-12-14. The name is Semantic Visual Index. Still images are in scope. The URN `urn:svi:index:v1` is unchanged.
 - **Author:** Andres
-- **Scope:** Media containers (MP4 / MOV / WebM) and multimodal AI consumption
+- **Scope:** Still images (PNG, JPEG, HEIC) and media containers (MP4, MOV, WebM), for multimodal AI consumption
 
 ---
 
 ## 1. Abstract
 
-This document defines **SVI (Semantic Video Index)**, an open metadata format for video files. SVI enables AI agents, SDKs, and multimodal models to identify and extract only the minimal video frames, user annotations, input events, and audio segments required to understand a recording—such as a bug report or a user-guided explanation—without decoding the full video.
+This document defines **SVI (Semantic Visual Index)**, an open metadata format for still images and video files. SVI enables AI agents, SDKs, and multimodal models to read user instructions that sit beside the pixels.
+
+For a video, the index lists the few frames, annotations, input events, and audio ranges that explain a recording. The agent does not decode the full video.
+
+For a still image, the index lists the marks on the picture. Each mark has a draw order, a color, a path, and an optional spoken instruction. The image file can also carry a short voice clip.
 
 ## 2. Problem Statement
 
-Current multimodal models face three limitations when analyzing screen recordings, tutorials, and bug reports:
+Current multimodal models face four limits when they read screen recordings, screenshots, tutorials, and bug reports:
 
-1. **High cost and latency:** Sampling a video at fixed rates (e.g., 1–60 fps) sends many redundant frames to the model.
-2. **Loss of interaction context:** Visual frames alone miss fast mouse clicks, exact pointer coordinates, and keystrokes.
-3. **Ambiguity between content and instructions:** Models cannot easily separate the underlying application UI from user annotations or spoken instructions.
+1. **High cost and latency.** Sampling a video at a fixed rate sends many redundant frames to the model.
+2. **Loss of interaction context.** Frames omit fast clicks, exact pointer coordinates, and keystrokes.
+3. **Ambiguity between content and instructions.** The model cannot separate the application UI from user annotations or spoken instructions.
+4. **Loss of structure on a still image.** Ink on a screenshot is visible. The model does not recover the draw order, the exact path, the exact color, or the words the person said while marking.
 
 ## 3. Proposed Solution
 
-Embed (or attach as a sidecar) a **lightweight JSON index** using a time-synchronized metadata track in the video container (`meta` track in ISO Base Media File Format / MP4 / QuickTime).
+Embed a lightweight JSON index in the media file, or store the same JSON in a sidecar file.
 
-AI consumption follows a two-step workflow:
-1. **Read the index:** An agent or MCP server reads only the SVI JSON block (typically 5 KB to 100 KB).
-2. **Selective extraction:** Using `timestamp_ms` values from the index, a decoder (`ffmpeg` or `AVFoundation`) extracts only the selected frames and audio ranges before sending them to the model.
+The URN is `urn:svi:index:v1` for video and for still images. A missing `media` field means the document describes a video. An image document sets `"media": "image"`.
+
+AI consumption has two paths.
+
+**Video**
+
+1. **Read the index.** An agent reads only the SVI JSON block. A typical block is 5 KB to 100 KB.
+2. **Extract a small slice.** A decoder (`ffmpeg` or `AVFoundation`) pulls the frames and audio ranges named by `timestamp_ms`.
+
+**Still image**
+
+1. **Read the index.** The agent reads the same JSON from the image metadata or from the sidecar.
+2. **Read the picture.** The image is the only frame. `annotations` give the draw order, the color, and the path. `audio_segments` give the spoken instruction. The pixels may still show the rendered ink.
 
 ## 4. Container Placement and Encoding Guidelines
 
-1. **Embedded in MP4 / MOV (Recommended):**
-   - Use a `meta` track (Timed Metadata) per ISO/IEC 14496-12 with format identifier `urn:svi:index:v1`.
-   - **Streaming (`moov` vs `mdat`):** Placing `moov` at the start (*faststart*) exposes track offsets, but the `meta` payload still lives in `mdat`. For single-request HTTP streaming, place the SVI sample as the first sample in `mdat` or use a sidecar file.
-   - **Tooling note (`ffmpeg`):** `ffmpeg` drops unknown `meta` tracks by default during remuxing or transcoding. Preserve them with `-map 0 -copy_unknown`.
-2. **Sidecar File:**
-   - Same base filename as the video with `.svi.json` extension (e.g., `recording.mp4` and `recording.svi.json`).
-3. **WebVTT:**
-   - `<track kind="metadata" label="svi-v1">` carrying JSON cues per time range.
-4. **Keyframe Alignment (IDR / GOP):**
-   - Extracting an arbitrary `timestamp_ms` in H.264/HEVC requires decoding from the preceding IDR frame. Recorders SHOULD use short GOP intervals (1–2 seconds) or align semantic `keyframes` with IDR frames.
+### 4.1 Video (MP4, MOV, WebM)
+
+1. **Embedded in MP4 / MOV (recommended):**
+   - Use a `meta` track (timed metadata) per ISO/IEC 14496-12 with format identifier `urn:svi:index:v1`.
+   - **Streaming (`moov` vs `mdat`):** Placing `moov` at the start (*faststart*) exposes track offsets, but the `meta` payload still lives in `mdat`. For single-request HTTP streaming, place the SVI sample as the first sample in `mdat`, or use a sidecar file.
+   - **Tooling note (`ffmpeg`):** `ffmpeg` drops unknown `meta` tracks by default during remux or transcode. Preserve them with `-map 0 -copy_unknown`.
+2. **WebVTT:**
+   - `<track kind="metadata" label="svi-v1">` carries JSON cues per time range.
+3. **Keyframe alignment (IDR / GOP):**
+   - Extracting an arbitrary `timestamp_ms` in H.264 or HEVC starts at the previous IDR frame. Recorders SHOULD use a short GOP (1–2 seconds) or align semantic `keyframes` with IDR frames.
+
+### 4.2 Still images
+
+The still-image file SHOULD be a PNG when the file also carries a voice clip. JPEG carries the JSON only. HEIC carries the JSON. An audio track inside HEIC is allowed and is not the recommended voice path.
+
+1. **PNG (recommended):**
+   - Store the JSON in an `iTXt` chunk. The keyword is exactly `urn:svi:index:v1`.
+   - The text is UTF-8 JSON. The language tag may be empty. The translated keyword is empty.
+   - The compression flag may be `0` (none) or `1` (zlib). The compression method is `0`.
+   - Write the chunk before `IEND`, with a valid CRC.
+   - A voice clip MAY occupy one private chunk named `svIa`. See section 4.3.
+2. **JPEG:**
+   - Store the JSON as XMP. The namespace URI is `urn:svi:index:v1`. The property name is `index`. The value is the JSON text. Escape XML characters in that value.
+   - EXIF `UserComment` is an alternative. The comment uses the EXIF Unicode prefix and then the JSON.
+   - Each APP segment payload is at most 65533 bytes. A long stroke list can exceed one segment. Split XMP only with the Adobe extended-XMP rules. Prefer a PNG or a sidecar when the JSON is large.
+   - Do not store Opus bytes in the JPEG.
+3. **HEIC / HEIF:**
+   - Store the JSON as an item in the Meta box. Identify it with `urn:svi:index:v1`.
+   - The ISO Base Media File Format allows an audio track in the same file. Common viewers do not play that track. Conformance does not require it.
+   - Use a PNG when one file must carry both the index and the voice.
+
+### 4.3 Voice chunk inside a PNG (`svIa`)
+
+`svIa` is ancillary, private, and safe to copy. The four type bytes are `73 76 49 61`.
+
+Rules:
+
+1. A PNG has at most one `svIa` chunk.
+2. The chunk data is one complete Ogg Opus file (RFC 7845). The first four bytes are `OggS`.
+3. The matching JSON object sets `"codec": "opus"` and `"chunk": "svIa"`.
+4. `transcript` is required when `chunk` is set. The agent can read the words and skip the audio decoder.
+5. `start_ms` and `end_ms` on that segment are offsets into the clip. Omit both to mean the whole clip.
+6. Write the chunk before `IEND`, after the SVI `iTXt` chunk, with a valid CRC.
+7. A viewer that does not know SVI skips the chunk. The picture still opens.
+
+A ten-second note at about 24 kbps is about 30 KB. That size fits in a PNG chunk. The practical limit is the transport that later strips metadata, not the PNG format.
+
+### 4.4 Sidecar file
+
+Any image or video MAY use a sidecar. The sidecar has the same base name and the extension `.svi.json`.
+
+Examples: `recording.mp4` with `recording.svi.json`, and `shot.png` with `shot.svi.json`.
+
+The sidecar is the same JSON document as the embedded index. When both exist, the embedded index is the source of truth. The sidecar is a copy for tools that cannot read the container.
+
+### 4.5 Survival of embedded metadata
+
+A program that decodes the pixels and writes a new file drops the index and the `svIa` chunk. Many chat uploads and image optimizers do this.
+
+Copy the original file bytes when you hand the image to an agent. A byte copy keeps the chunks. A re-encode does not.
+
+Preview and Quick Look display the PNG and ignore `svIa`. That behavior is required.
 
 ## 5. Data Schema (JSON v1)
+
+`svi_version` stays `"1.0"`. The image fields are optional additions. A reader that only knows the video form ignores unknown fields. A missing `media` means `"video"`.
+
+### 5.1 Video document
 
 ```json
 {
   "svi_version": "1.0",
+  "media": "video",
   "coverage": "complete",
   "video": {
     "duration_ms": 18500,
@@ -125,60 +198,210 @@ AI consumption follows a two-step workflow:
 }
 ```
 
-### 5.1 Field Definitions
+On a video, `timestamp_ms` is the clock. `order` may appear on an annotation. Time stays the source of truth.
+
+### 5.2 Image document
+
+```json
+{
+  "svi_version": "1.0",
+  "media": "image",
+  "coverage": "complete",
+  "image": {
+    "width": 1920,
+    "height": 1080,
+    "scale_factor": 2.0,
+    "coordinate_space": "normalized"
+  },
+  "bug_context": {
+    "app_name": "Proof",
+    "app_version": "0.3.0",
+    "os": "macOS 15.2",
+    "expected_behavior": "The extra button is not on the toolbar.",
+    "actual_behavior": "The toolbar shows a button that should be removed."
+  },
+  "annotations": [
+    {
+      "id": "ann_01",
+      "order": 1,
+      "type": "stroke",
+      "color": "#FFCC00",
+      "width": 0.004,
+      "points": [[0.12, 0.40], [0.18, 0.44], [0.22, 0.41]],
+      "author": "user",
+      "instruction": "Remove this control"
+    },
+    {
+      "id": "ann_02",
+      "order": 2,
+      "type": "stroke",
+      "color": "#FF3B30",
+      "width": 0.006,
+      "points": [[0.70, 0.20], [0.74, 0.28]],
+      "author": "user",
+      "instruction": "Keep this label"
+    }
+  ],
+  "audio_segments": [
+    {
+      "order": 1,
+      "type": "speech",
+      "role": "user_instruction",
+      "duration_ms": 2400,
+      "transcript": "Remove this button.",
+      "codec": "opus",
+      "chunk": "svIa"
+    }
+  ]
+}
+```
+
+On an image, `order` is the clock. The array order MUST follow `order`. There is no video timeline. `keyframes` and `inputs` may be omitted.
+
+The pixels MAY include the rendered ink. A model that ignores metadata still sees the marks. The index is the authority for order, color, path, and instructions.
+
+### 5.3 Field definitions
 
 | Field | Type | Description |
 |---|---|---|
 | `svi_version` | string | Schema version (`"1.0"`). |
-| `coverage` | string | `"complete"` or `"partial"`. Tells the agent whether fallback frame sampling is needed. |
-| `video.scale_factor` | number | Display scale factor (e.g., `2.0` for Retina). |
-| `video.coordinate_space` | string | `"normalized"` (0.0 to 1.0) or `"pixels"`. `"normalized"` is RECOMMENDED. |
-| `bug_context` | object | Optional structured bug report metadata (`app_name`, `app_version`, `os`, `expected_behavior`, `actual_behavior`). |
-| `keyframes` | array | Key visual moments (`screen_change`, `modal_open`, `error_state`, `manual_mark`). `timestamp_ms` (aligned to video PTS) is the single source of truth for VFR compatibility; `frame_index` is omitted. |
-| `inputs` | array | User input events (`mouse_click`, `mouse_move`, `touch_tap`, `touch_swipe`, `scroll`, `key_press`). |
-| `annotations` | array | User visual guidance (`bounding_box`, `arrow`, `highlight`, `note`) with region, time range, and `instruction`. |
-| `audio_segments` | array | Audio ranges (`speech`, `system_sound`, `silence`), `role` (`user_instruction`, `app_audio`), and optional `transcript`. |
-| `extensions` | object | Optional namespaced map for custom metadata (network, console logs, DOM, traces) without breaking SVI compatibility. |
+| `media` | string | `"image"` or `"video"`. If omitted, the document is a video. An image document MUST set `"image"`. |
+| `coverage` | string | `"complete"` or `"partial"`. Tells the agent whether fallback sampling is needed. |
+| `video` | object | Video size, duration, and coordinate space. Required when `media` is `"video"`. |
+| `image` | object | Still-image size and coordinate space. Required when `media` is `"image"`. Same geometry fields as `video`, without `duration_ms`. |
+| `video.duration_ms` | number | Duration of the video in milliseconds. |
+| `video.scale_factor` / `image.scale_factor` | number | Display scale factor (for example `2.0` for Retina). |
+| `video.coordinate_space` / `image.coordinate_space` | string | `"normalized"` (0.0 to 1.0) or `"pixels"`. `"normalized"` is RECOMMENDED. Origin is the top-left. `x` grows to the right. `y` grows downward. |
+| `bug_context` | object | Optional bug report (`app_name`, `app_version`, `os`, `expected_behavior`, `actual_behavior`). |
+| `keyframes` | array | Video only. Key visual moments (`screen_change`, `modal_open`, `error_state`, `manual_mark`). `timestamp_ms` is aligned to the video PTS. `frame_index` is omitted. |
+| `inputs` | array | Video only. User input (`mouse_click`, `mouse_move`, `touch_tap`, `touch_swipe`, `scroll`, `key_press`). |
+| `annotations` | array | User guidance. See section 5.4. |
+| `audio_segments` | array | Speech, system sound, or silence. See section 5.5. |
+| `extensions` | object | Optional namespaced map for custom metadata. |
+
+### 5.4 Annotations
+
+Shared fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Stable id inside the document. |
+| `type` | string | `stroke`, `highlighter`, `arrow`, `bounding_box`, `highlight`, or `note`. |
+| `author` | string | `"user"` for a mark made by the person. |
+| `instruction` | string | Optional words attached to this mark. |
+| `order` | number | Draw order, starting at 1. Required when `media` is `"image"`. Unique inside `annotations`. |
+| `start_ms` / `end_ms` | number | Visible time range on a video. Omit them on a still image. |
+| `color` | string | `#RRGGBB` or `#RRGGBBAA`. Used by `stroke` and `highlighter`. |
+| `width` | number | Stroke width as a fraction of the image or frame height. |
+| `points` | array | Polyline of `[x, y]` pairs in `coordinate_space`. |
+| `region` | object | `{ "x", "y", "w", "h" }` in `coordinate_space`. |
+
+Geometry by type:
+
+| Type | Geometry |
+|---|---|
+| `stroke` | `points` with two or more positions, plus `color` and `width`. |
+| `highlighter` | Same geometry as `stroke`. The mark is translucent. Use the alpha byte in `color` when the opacity is known. |
+| `arrow` | Two `points` (tail, then head), or a `region`. |
+| `bounding_box`, `highlight` | `region`. |
+| `note` | `instruction`, plus an optional `region` as the anchor. |
+
+On a video, a `stroke` MAY also use `start_ms` and `end_ms` for the time it is visible.
+
+### 5.5 Audio segments
+
+| Field | Type | Description |
+|---|---|---|
+| `type` | string | `speech`, `system_sound`, or `silence`. |
+| `role` | string | `user_instruction` or `app_audio`. |
+| `transcript` | string | Spoken words. RECOMMENDED for every `speech` segment. REQUIRED when `chunk` is set. |
+| `start_ms` / `end_ms` | number | On a video, offsets on the video timeline. On an image clip, offsets into `svIa`. Omit both to mean the whole clip. |
+| `order` | number | Sequence of voice notes on an image, starting at 1. |
+| `duration_ms` | number | Length of the clip in milliseconds. |
+| `codec` | string | `"opus"` when the bytes are embedded. |
+| `chunk` | string | `"svIa"` when the bytes live in that PNG chunk. |
+
+A video stores the audible timeline in its audio track. `audio_segments` name the ranges. The video file does not use `svIa`.
+
+An image stores the words in `transcript`. The image MAY also store one Ogg Opus clip in `svIa`.
 
 ## 6. Minimal Extraction Protocol for AI
 
-1. **Read index:** Extract `urn:svi:index:v1` (or read `.svi.json`).
-2. **Select evidence:**
-   - For general summaries, select `keyframes` with `importance: "high"`.
-   - For bug reports or instructions, select the `keyframe` before and after each `inputs` or `annotations` event, plus overlapping `audio_segments`.
-3. **Decode minimal media:** Request only the chosen `timestamp_ms` frames and audio slices. If `coverage` is `"partial"`, perform sparse fallback sampling.
-4. **Cite timestamps:** Reference `timestamp_ms` in the final response for traceability.
+### 6.1 Video
+
+1. **Read the index.** Extract `urn:svi:index:v1`, or read `.svi.json`.
+2. **Select evidence.**
+   - For a summary, select `keyframes` with `importance` `"high"`.
+   - For a bug report or an instruction, select the keyframe before and after each `inputs` or `annotations` event, plus the overlapping `audio_segments`.
+3. **Decode a small slice.** Request only those frames and audio ranges. If `coverage` is `"partial"`, add sparse fallback sampling.
+4. **Cite time.** Use `timestamp_ms` in the answer.
+
+### 6.2 Still image
+
+1. **Read the index.** Extract `urn:svi:index:v1` from the image, or read `.svi.json`.
+2. **Confirm the kind.** `media` MUST be `"image"`. Do not build a video timeline.
+3. **Read the marks in `order`.** Each annotation is a user instruction. `points`, `color`, and `width` describe the mark. The same mark may also be visible in the pixels.
+4. **Read the voice.** Use `transcript` as the spoken instruction. Decode `svIa` only when the transcript is missing, or when the caller asks for the voice.
+5. **Keep the layers apart.** The underlying picture is the captured UI. The annotations and the transcript are the person's instructions.
+6. **Cite the mark.** Use `id` and `order` in the answer.
+
+If `coverage` is `"partial"`, the pixels contain marks that are not listed. Say so. Do not invent the missing order.
 
 ## 7. Privacy and Security
 
-- `inputs` MUST NOT record passwords or sensitive text in `key_press` when focus is in a secure field; set `redacted: true` instead.
-- Standard media players that do not recognize `urn:svi:index:v1` MUST ignore the `meta` track without affecting playback.
+- `inputs` MUST NOT record passwords or sensitive text in `key_press` when focus is in a secure field. Set `redacted` to `true` instead.
+- A voice note is optional. `transcript` and `svIa` contain the person's speech.
+- A player or viewer that does not recognize `urn:svi:index:v1` MUST ignore that metadata. Image display and video playback MUST succeed without it.
+- A tool MUST NOT drop the image or the video because the SVI block is present, missing, or malformed. A malformed block means the index is unavailable. The pixels remain valid.
 
 ## 8. Platform Independence and Recorder Conformance
 
-### 8.1 Platform Scope
+### 8.1 Platform scope
 
-SVI is platform-agnostic. It applies to **any device or operating system** (desktop, mobile, web, XR, or embedded) that provides:
-1. A visual display surface.
-2. Screen or viewport recording capability.
-3. Access to user input events (touch, mouse, trackpad, stylus, keyboard, game controller, or assistive devices).
+SVI applies to any device or operating system that can capture a still image or a video of a visual surface. Input events (touch, mouse, trackpad, stylus, keyboard, game controller, or assistive devices) are required only for a video index that includes `inputs`.
 
-### 8.2 Recorder Conformance Requirements
+### 8.2 Video recorder
 
-To be **SVI-compliant**, a screen-recording tool MUST meet the following requirements:
+A video recorder that claims SVI conformance MUST:
 
-1. **Unified Timebase:** Align all `timestamp_ms` values in `keyframes`, `inputs`, `annotations`, and `audio_segments` to the video Presentation Timestamp (PTS).
-2. **Normalized Coordinates:** Output spatial coordinates (`x`, `y`, `region`) in normalized `[0.0, 1.0]` space (or declare `pixels` with `scale_factor`).
-3. **Semantic Keyframes:** Emit a `keyframe` entry on meaningful visual transitions or user-triggered events, and SHOULD align encoding with short GOP intervals (1–2 s).
-4. **Input & Annotation Separation:** Record raw pointer/touch/key events in `inputs`, and user-drawn guidance or instructions in `annotations`.
-5. **Coverage Declaration:** Set `coverage` to `"complete"` only if the recorder captured the full session; otherwise set `"partial"`.
-6. **Privacy Redaction:** Detect secure input fields and emit `redacted: true` instead of raw sensitive keystrokes.
-7. **Valid Transport:** Package the JSON index in an MP4/MOV `meta` track (`urn:svi:index:v1`), a `.svi.json` sidecar, or a WebVTT metadata track.
+1. **Use one clock.** Align `timestamp_ms` in `keyframes`, `inputs`, `annotations`, and `audio_segments` to the video presentation timestamp (PTS).
+2. **Declare coordinates.** Write `x`, `y`, and `region` in normalized `[0.0, 1.0]` space, or declare `pixels` and `scale_factor`. Origin is the top-left.
+3. **Emit semantic keyframes.** Add a `keyframe` on a meaningful visual change or on a user mark. A short GOP (1–2 s) is RECOMMENDED.
+4. **Separate input from annotation.** Raw pointer, touch, and key events go in `inputs`. Drawn guidance goes in `annotations`.
+5. **Declare coverage.** Set `coverage` to `"complete"` only when the recorder captured the full session. Otherwise set `"partial"`.
+6. **Redact secrets.** Detect secure input fields. Emit `redacted: true` instead of the secret text.
+7. **Use a valid transport.** Package the JSON in an MP4 or MOV `meta` track (`urn:svi:index:v1`), a `.svi.json` sidecar, or a WebVTT metadata track.
+
+### 8.3 Still-image recorder
+
+A still-image tool that claims SVI conformance MUST:
+
+1. **Set the kind.** Set `media` to `"image"`.
+2. **Describe the picture.** Set `image.width`, `image.height`, and `image.coordinate_space`. Set `image.scale_factor` when the display scale is known.
+3. **Use normalized coordinates.** This is RECOMMENDED. Origin is the top-left. `x` grows right. `y` grows down.
+4. **List every mark.** Store each user mark in `annotations` with `id`, `order`, `type`, and the geometry from section 5.4.
+5. **Keep draw order.** `order` starts at 1. Values are unique. The array follows that order.
+6. **Declare coverage.** Set `coverage` to `"complete"` only when every mark is listed and every spoken instruction is in `transcript`. Otherwise set `"partial"`.
+7. **Store the words.** Put spoken instructions in `audio_segments[].transcript`.
+8. **Store the voice only as specified.** When the file includes the clip, use one `svIa` Ogg Opus chunk and set `codec` and `chunk`. The transcript stays required.
+9. **Use a valid transport.** Package the JSON in a PNG `iTXt` chunk, JPEG XMP or EXIF, a HEIC Meta item, or a `.svi.json` sidecar. The identifier is `urn:svi:index:v1`.
+10. **Leave the picture intact.** The visible ink MAY remain in the pixels. The index still lists the strokes.
+
+A tool that records video and still images meets section 8.2 and section 8.3 for each product.
 
 ## 9. Extensibility (`extensions`)
 
-SVI is an open, extensible standard. Tools with existing telemetry formats (such as network logs, console errors, DOM snapshots, or distributed traces) can convert their output to SVI without losing custom data:
+SVI is an open format. A tool with its own telemetry (network logs, console errors, DOM snapshots, or traces) can keep that data.
 
-1. **Namespaced Keys:** Custom fields MUST live inside the top-level `extensions` object using reverse-domain or vendor-prefixed keys (e.g., `"dev.example.network"`, `"com.company.logs"`).
-2. **Forward Compatibility:** Consumers and AI agents that do not recognize an extension key MUST ignore it without failing.
-3. **Timestamp Alignment:** Time-based entries inside `extensions` SHOULD use `timestamp_ms` aligned to the video PTS so agents can correlate logs with frames.
+1. **Namespaced keys.** Custom fields MUST live in `extensions`. The key is a reverse domain or a vendor prefix, for example `"dev.example.network"` or `"com.company.logs"`.
+2. **Forward compatibility.** A consumer that does not know a key MUST ignore it.
+3. **Time alignment.** Timed entries inside `extensions` SHOULD use `timestamp_ms` on the same clock as the video. An image extension SHOULD use `order` when it refers to a mark.
+
+## 10. Compatibility
+
+- The URN stays `urn:svi:index:v1`.
+- `svi_version` stays `"1.0"`.
+- A document without `media` is a video document.
+- Video fields from the first draft remain valid.
+- Image fields, `order`, stroke geometry, and `svIa` are additions. An older video reader ignores them.
+- This document renames the format in prose from Semantic Video Index to Semantic Visual Index. The acronym SVI is unchanged.
