@@ -142,3 +142,24 @@ AI consumption follows a two-step workflow:
 
 - `inputs` MUST NOT record passwords or sensitive text in `key_press` when focus is in a secure field; set `redacted: true` instead.
 - Standard media players that do not recognize `urn:svi:index:v1` MUST ignore the `meta` track without affecting playback.
+
+## 8. Platform Independence and Recorder Conformance
+
+### 8.1 Platform Scope
+
+SVI is platform-agnostic. It applies to **any device or operating system** (desktop, mobile, web, XR, or embedded) that provides:
+1. A visual display surface.
+2. Screen or viewport recording capability.
+3. Access to user input events (touch, mouse, trackpad, stylus, keyboard, game controller, or assistive devices).
+
+### 8.2 Recorder Conformance Requirements
+
+To be **SVI-compliant**, a screen-recording tool MUST meet the following requirements:
+
+1. **Unified Timebase:** Align all `timestamp_ms` values in `keyframes`, `inputs`, `annotations`, and `audio_segments` to the video Presentation Timestamp (PTS).
+2. **Normalized Coordinates:** Output spatial coordinates (`x`, `y`, `region`) in normalized `[0.0, 1.0]` space (or declare `pixels` with `scale_factor`).
+3. **Semantic Keyframes:** Emit a `keyframe` entry on meaningful visual transitions or user-triggered events, and SHOULD align encoding with short GOP intervals (1–2 s).
+4. **Input & Annotation Separation:** Record raw pointer/touch/key events in `inputs`, and user-drawn guidance or instructions in `annotations`.
+5. **Coverage Declaration:** Set `coverage` to `"complete"` only if the recorder captured the full session; otherwise set `"partial"`.
+6. **Privacy Redaction:** Detect secure input fields and emit `redacted: true` instead of raw sensitive keystrokes.
+7. **Valid Transport:** Package the JSON index in an MP4/MOV `meta` track (`urn:svi:index:v1`), a `.svi.json` sidecar, or a WebVTT metadata track.
