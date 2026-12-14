@@ -111,7 +111,17 @@ AI consumption follows a two-step workflow:
       "role": "user_instruction",
       "transcript": "Now I click Save to confirm the changes."
     }
-  ]
+  ],
+  "extensions": {
+    "dev.example.network": {
+      "failed_requests": [
+        { "timestamp_ms": 4820, "method": "POST", "url": "/api/save", "status": 500 }
+      ]
+    },
+    "io.sentry.trace": {
+      "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"
+    }
+  }
 }
 ```
 
@@ -128,6 +138,7 @@ AI consumption follows a two-step workflow:
 | `inputs` | array | User input events (`mouse_click`, `mouse_move`, `touch_tap`, `touch_swipe`, `scroll`, `key_press`). |
 | `annotations` | array | User visual guidance (`bounding_box`, `arrow`, `highlight`, `note`) with region, time range, and `instruction`. |
 | `audio_segments` | array | Audio ranges (`speech`, `system_sound`, `silence`), `role` (`user_instruction`, `app_audio`), and optional `transcript`. |
+| `extensions` | object | Optional namespaced map for custom metadata (network, console logs, DOM, traces) without breaking SVI compatibility. |
 
 ## 6. Minimal Extraction Protocol for AI
 
@@ -163,3 +174,11 @@ To be **SVI-compliant**, a screen-recording tool MUST meet the following require
 5. **Coverage Declaration:** Set `coverage` to `"complete"` only if the recorder captured the full session; otherwise set `"partial"`.
 6. **Privacy Redaction:** Detect secure input fields and emit `redacted: true` instead of raw sensitive keystrokes.
 7. **Valid Transport:** Package the JSON index in an MP4/MOV `meta` track (`urn:svi:index:v1`), a `.svi.json` sidecar, or a WebVTT metadata track.
+
+## 9. Extensibility (`extensions`)
+
+SVI is an open, extensible standard. Tools with existing telemetry formats (such as network logs, console errors, DOM snapshots, or distributed traces) can convert their output to SVI without losing custom data:
+
+1. **Namespaced Keys:** Custom fields MUST live inside the top-level `extensions` object using reverse-domain or vendor-prefixed keys (e.g., `"dev.example.network"`, `"com.company.logs"`).
+2. **Forward Compatibility:** Consumers and AI agents that do not recognize an extension key MUST ignore it without failing.
+3. **Timestamp Alignment:** Time-based entries inside `extensions` SHOULD use `timestamp_ms` aligned to the video PTS so agents can correlate logs with frames.
